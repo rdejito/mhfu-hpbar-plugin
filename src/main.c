@@ -9,6 +9,7 @@
 #include <pspge.h>
 #include <pspintrman.h>
 #include <pspthreadman.h>
+#include <pspiofilemgr.h>
 #include <pspsdk.h>
 #include <string.h>
 #include <stdio.h>
@@ -170,8 +171,36 @@ static int reader_thread(SceSize args, void *argp) {
     return 0;
 }
 
+/* Gate check: parse disc0:/PSP_GAME/PARAM.SFO, look for TITLE_ID == ULUS10391. */
+static unsigned rd32(const unsigned char *p) {
+    return (unsigned)p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned)p[3] << 24);
+}
+static unsigned rd16(const unsigned char *p) { return (unsigned)p[0] | (p[1] << 8); }
+
+static int is_mhfu(void) {
+    static unsigned char buf[16384];
+    int fd = sceIoOpen("disc0:/PSP_GAME/PARAM.SFO", PSP_O_RDONLY, 0777);
+    if (fd < 0) return 0;
+    int n = sceIoRead(fd, buf, sizeof(buf));
+    sceIoClose(fd);
+    if (n < 20 || rd32(buf) != 0x46535000u) return 0; /* PSF magic */
+    unsigned keyrel = rd32(buf + 8), datarel = rd32(buf + 12), entries = rd32(buf + 16);
+    for (unsigned i = 0; i < entries; i++) {
+        const unsigned char *e = buf + 20 + i * 16;
+        if (e + 16 > buf + n) break;
+        const char *key = (const char *)(buf + keyrel + rd16(e));
+        if (strcmp(key, "TITLE_ID") == 0) {
+            const char *val = (const char *)(buf + datarel + rd32(e + 12));
+            return strncmp(val, "ULUS10391", 9) == 0;
+        }
+    }
+    return 0;
+}
+
 int module_start(SceSize args, void *argp) {
     (void)args; (void)argp;
+    /* Gate: only run in MHFU (ULUS10391); unload in any other title. */
+    if (!is_mhfu()) return 1;
     int th = sceKernelCreateThread("mhfu_reader", reader_thread, 0x18,
                                    64 * 1024, PSP_THREAD_ATTR_VSH, 0);
     if (th > 0) sceKernelStartThread(th, 0, NULL);
