@@ -133,9 +133,20 @@ static void quad(float x0, float y0, float x1, float y1,
     sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 2, 0, v);
 }
 
-static int vblank_handler(int no, void *arg) {
-    (void)no; (void)arg;
-    if (nbars <= 0) return 0;
+static void debug_write(void) {
+    int fd = sceIoOpen("ms0:/PSP/mhfu-hpbar-debug.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (fd < 0) return;
+    char buf[256];
+    int len = snprintf(buf, sizeof(buf), "nbars=%d", nbars);
+    for (int i = 0; i < nbars; i++)
+        len += snprintf(buf + len, sizeof(buf) - len, " | %s %u/%u boss=%d",
+                        bars[i].name, bars[i].cur, bars[i].max, bars[i].is_boss);
+    sceIoWrite(fd, buf, len);
+    sceIoClose(fd);
+}
+
+static void draw_bars(void) {
+    if (nbars <= 0) return;
     sceGuStart(GU_DIRECT, dlist);
     sceGuClearColor(0);
     sceGuScissor(0, 0, 480, 272);
@@ -159,14 +170,16 @@ static int vblank_handler(int no, void *arg) {
     }
     sceGuFinish();
     sceGuSync(GU_SYNC_FINISH, GU_SYNC_WHAT_DONE);
-    return 0;
 }
 
 static int reader_thread(SceSize args, void *argp) {
     (void)args; (void)argp;
+    int tick = 0;
     while (running) {
         read_monsters();
-        sceKernelDelayThread(200000); /* 200ms */
+        sceDisplayWaitVblankStart();
+        draw_bars();
+        if ((++tick % 5) == 0) debug_write();
     }
     return 0;
 }
@@ -201,11 +214,11 @@ int module_start(SceSize args, void *argp) {
     (void)args; (void)argp;
     /* Gate: only run in MHFU (ULUS10391); unload in any other title. */
     if (!is_mhfu()) return 1;
+    { int fd = sceIoOpen("ms0:/PSP/mhfu-hpbar-debug.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+      if (fd >= 0) { const char *m = "gate OK, reader started\n"; sceIoWrite(fd, m, strlen(m)); sceIoClose(fd); } }
     int th = sceKernelCreateThread("mhfu_reader", reader_thread, 0x18,
                                    64 * 1024, PSP_THREAD_ATTR_VSH, 0);
     if (th > 0) sceKernelStartThread(th, 0, NULL);
-    int vb = sceKernelRegisterSubIntrHandler(PSP_VBLANK_INT, 0, vblank_handler, NULL);
-    if (vb >= 0) sceKernelEnableSubIntr(PSP_VBLANK_INT, 0);
     return 0;
 }
 
